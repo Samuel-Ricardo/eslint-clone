@@ -1,0 +1,37 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: "America/Sao_Paulo"
+    open-pull-requests-limit: 10
+    # Group minor/patch to reduce toil; major stays isolated (blast-radius control)
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    labels: [dependencies, automated]
+    commit-message:
+      prefix: "chore"
+      include: scope
+    # Security: auto-rebase, ignore would need human
+    rebase-strategy: auto
+
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    labels: [docker, automated]
+    commit-message:
+      prefix: "chore"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    labels: [github-actions, automated]
+    commit-message:
+      prefix: "ci"
