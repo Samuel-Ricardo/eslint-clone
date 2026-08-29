@@ -113,7 +113,7 @@ jobs:
 
       - name: Upload lint artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linted-output-node-${{ matrix.node }}
           path: error.linted.js

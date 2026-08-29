@@ -83,7 +83,7 @@ jobs:
           npx --yes @cyclonedx/cyclonedx-npm --output-file sbom.json || echo "::warning::SBOM gen failed (install @cyclonedx/cyclonedx-npm)"
           ls -lh sbom.json || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom-and-pack
           path: |
