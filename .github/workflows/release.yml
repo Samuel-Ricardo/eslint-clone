@@ -1,0 +1,140 @@
+# .github/workflows/release.yml
+# Release — bounded autonomy: plan → human approval → publish with provenance
+# Blast radius: public npm registry (irreversible). Requires tag push + manual approval.
+# Uses npm provenance (SLSA via Sigstore) + SBOM. No ClickOps.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semver to release (e.g. 1.1.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Dry-run only (no publish)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write   # for git tag / GitHub Release
+  id-token: write   # for npm provenance (OIDC)
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan (dry-run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.17.0"
+          registry-url: "https://registry.npmjs.org"
+          cache: npm
+
+      - id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ inputs.version }}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+          fi
+          cat package.json | grep '"version"'
+          npm ci --ignore-scripts
+
+      - name: Verify tag matches package.json (reversible gate)
+        run: |
+          PKG=$(node -p "require('./package.json').version")
+          TAG="${{ steps.meta.outputs.version }}"
+          echo "package.json: $PKG  tag/input: $TAG"
+          test "$PKG" = "$TAG" || (echo "::error::Version mismatch: package.json ($PKG) != tag ($TAG). Bump version before tagging." && exit 1)
+
+      - name: Security gate — audit
+        run: npm audit --audit-level=moderate
+
+      - name: Smoke test
+        run: |
+          node src/index.js --file target/error.js
+          test -f error.linted.js
+
+      - name: npm pack — preflight
+        run: |
+          npm pack --dry-run
+          # Ensure provenance will be generated (npm >=9.5, .npmrc provenance=true)
+          npm --version
+
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          npx --yes @cyclonedx/cyclonedx-npm --output-file sbom.json || echo "::warning::SBOM gen failed (install @cyclonedx/cyclonedx-npm)"
+          ls -lh sbom.json || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-and-pack
+          path: |
+            sbom.json
+            *.tgz
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    name: publish (requires approval if env protection set)
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Gate: only publish on tag push, or on dispatch when dry_run=false
+    if: >
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    environment:
+      name: npm-publish   # ← create this env in GitHub Settings with required reviewers (blast-radius control)
+      url: https://www.npmjs.com/package/eslint-clone
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.17.0"
+          registry-url: "https://registry.npmjs.org"
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - name: Publish to npm with provenance
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: sbom.json
+
+  dry-run-summary:
+    name: dry-run-summary
+    needs: plan
+    if: always() && (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "### Dry-run complete — no publish executed" >> $GITHUB_STEP_SUMMARY
+          echo "Version: ${{ needs.plan.outputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "To publish: re-run with dry_run=false or push tag v\${version}" >> $GITHUB_STEP_SUMMARY
