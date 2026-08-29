@@ -1,0 +1,7 @@
+# Enforce lockfile integrity and provenance
+engine-strict=true
+save-exact=false
+package-lock=true
+fund=false
+audit-level=moderate
+provenance=true
